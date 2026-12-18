@@ -14,7 +14,9 @@ public class MirrorMiddleware(
     public async Task InvokeAsync(HttpContext context)
     {
         await next(context);
-        if (context.Response.StatusCode != 404 || context.Request.Method != "GET")
+        var isGet = HttpMethods.IsGet(context.Request.Method);
+        var isHead = HttpMethods.IsHead(context.Request.Method);
+        if (context.Response.StatusCode != 404 || (!isGet && !isHead))
         {
             return;
         }
@@ -27,6 +29,38 @@ public class MirrorMiddleware(
         {
             // Set up a cancellation token with the configured timeout.
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1200));
+
+            if (isHead)
+            {
+                using var headRequest = new HttpRequestMessage(HttpMethod.Head, mirrorPath);
+                using var headResponse = await client.SendAsync(
+                    headRequest,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    cts.Token);
+
+                if (headResponse.IsSuccessStatusCode)
+                {
+                    context.Response.StatusCode = (int)headResponse.StatusCode;
+                    if (headResponse.Content.Headers.ContentType is { } headContentType)
+                    {
+                        context.Response.ContentType = headContentType.ToString();
+                    }
+                    if (headResponse.Content.Headers.ContentLength is { } headContentLength)
+                    {
+                        context.Response.ContentLength = headContentLength;
+                    }
+                    if (headResponse.Content.Headers.LastModified is { } lastModified)
+                    {
+                        context.Response.Headers.LastModified = lastModified.ToString("R");
+                    }
+                    if (headResponse.Headers.ETag is { } etag)
+                    {
+                        context.Response.Headers.ETag = etag.ToString();
+                    }
+                    logger.LogInformation("Mirrored HEAD probe succeeded: {MirrorPath}", mirrorPath);
+                }
+                return;
+            }
 
             // Pass the token to the GetAsync method.
             using var mirrorResponse = await client.GetAsync(mirrorPath, cts.Token);
